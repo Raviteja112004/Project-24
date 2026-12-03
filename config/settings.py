@@ -62,6 +62,9 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
+CSRF_TRUSTED_ORIGINS = [
+    "http://localhost:5173",
+]
 ROOT_URLCONF = 'config.urls'
 
 TEMPLATES = [
@@ -134,9 +137,23 @@ STATIC_URL = 'static/'
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
-MODEL_ARTIFACT_STORAGE_BACKEND = 'django.core.files.storage.FileSystemStorage'
-MODEL_ARTIFACT_STORAGE_LOCATION = str(MEDIA_ROOT / 'model_artifacts')
 MODEL_ARTIFACT_MAX_UPLOAD_SIZE = 50 * 1024 * 1024
+MODEL_ARTIFACT_STORAGE_ALIAS = 'model_artifacts'
+
+STORAGES = {
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
+    'staticfiles': {
+        'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage',
+    },
+    'model_artifacts': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+        'OPTIONS': {
+            'location': BASE_DIR / 'private_media' / 'model_artifacts',
+        },
+    },
+}
 
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration

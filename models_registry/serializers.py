@@ -1,9 +1,9 @@
-import os
+from pathlib import PurePath
 
 from django.conf import settings
 from rest_framework import serializers
 
-from .models import Model, ModelArtifact
+from .models import Model, ModelArtifact, ModelVersion
 
 
 class ModelSerializer(serializers.ModelSerializer):
@@ -39,25 +39,45 @@ class ModelArtifactUploadSerializer(serializers.Serializer):
     file = serializers.FileField()
 
     def validate_file(self, value):
-        if value.size > settings.MODEL_ARTIFACT_MAX_UPLOAD_SIZE:
-            raise serializers.ValidationError("File size exceeds the 50 MB upload limit.")
+        max_upload_size = getattr(
+            settings,
+            "MODEL_ARTIFACT_MAX_UPLOAD_SIZE",
+            50 * 1024 * 1024,
+        )
+        if value.size > max_upload_size:
+            raise serializers.ValidationError("File exceeds the configured upload size limit.")
 
         original_name = value.name or ""
-        if not original_name:
-            raise serializers.ValidationError("Missing filename.")
+        normalized_name = original_name.strip().replace("\\", "/")
+        safe_name = PurePath(normalized_name).name
+        if (
+            not safe_name
+            or safe_name in {".", ".."}
+            or safe_name != normalized_name
+            or any(ord(character) < 32 for character in safe_name)
+        ):
+            raise serializers.ValidationError("Unsafe or missing filename.")
 
-        safe_name = os.path.basename(original_name.strip().replace("\\", "/"))
-        if safe_name in {"", ".", ".."}:
-            raise serializers.ValidationError("Unsafe filename.")
-
-        if safe_name.lower().endswith(".onnx") is False:
+        if not safe_name.lower().endswith(".onnx"):
             raise serializers.ValidationError("Only .onnx files are supported.")
 
-        value.seek(0)
-        first_chunk = value.read(64)
-        value.seek(0)
-
-        if not first_chunk or not any(first_chunk):
-            raise serializers.ValidationError("Uploaded file is empty or unreadable.")
+        if value.size == 0:
+            raise serializers.ValidationError("Uploaded file is empty.")
 
         return value
+
+class ModelVersionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ModelVersion
+        fields = ["id", "model", "version"]
+        read_only_fields = ["id"]
+
+    def validate_model(self, model):
+        user = self.context["request"].user
+
+        if not model.tenant.memberships.filter(user=user).exists():
+            raise serializers.ValidationError(
+                "You do not have access to this model."
+            )
+
+        return model
