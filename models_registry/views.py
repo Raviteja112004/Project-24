@@ -7,15 +7,24 @@ from django.core.files.storage import storages
 from django.db import DatabaseError, transaction
 from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status, viewsets
-from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from tenants.models import TenantMembership
+from tenants.permissions import (
+    TENANT_WRITE_ROLES,
+    get_tenant_membership,
+    require_tenant_role,
+)
 
 from .models import Model, ModelArtifact, ModelVersion
-from .serializers import ModelArtifactSerializer, ModelArtifactUploadSerializer, ModelSerializer, ModelVersionSerializer
+from .serializers import (
+    ModelArtifactSerializer,
+    ModelArtifactUploadSerializer,
+    ModelSerializer,
+    ModelVersionSerializer,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -47,48 +56,27 @@ class ModelViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
-        user = self.request.user
-        if not user.is_authenticated:
-            return Model.objects.none()
-
-        tenant_ids = TenantMembership.objects.filter(user=user).values_list(
-            "tenant_id", flat=True
-        )
-
-        if not tenant_ids:
-            return Model.objects.none()
-
-        return Model.objects.filter(tenant_id__in=tenant_ids).order_by("-created_at")
-
-    def get_object(self):
-        obj = super().get_object()
-        tenant_ids = TenantMembership.objects.filter(user=self.request.user).values_list(
-            "tenant_id", flat=True
-        )
-
-        if obj.tenant_id not in tenant_ids:
-            raise PermissionDenied("You do not have access to this model.")
-
-        return obj
+        membership = get_tenant_membership(self.request)
+        return Model.objects.filter(tenant=membership.tenant).order_by("-created_at")
 
     def perform_create(self, serializer):
-        user = self.request.user
-        if not user.is_authenticated:
-            raise PermissionDenied("Authentication is required to create a model.")
+        membership = get_tenant_membership(self.request)
+        require_tenant_role(membership, TENANT_WRITE_ROLES)
+        serializer.save(tenant=membership.tenant)
 
-        memberships = TenantMembership.objects.filter(user=user)
-        tenant_ids = list(memberships.values_list("tenant_id", flat=True))
+    def perform_update(self, serializer):
+        require_tenant_role(
+            get_tenant_membership(self.request),
+            TENANT_WRITE_ROLES,
+        )
+        serializer.save()
 
-        if not tenant_ids:
-            raise PermissionDenied("You are not a member of any tenant.")
-
-        if len(tenant_ids) > 1:
-            raise PermissionDenied(
-                "You belong to multiple tenants. Please select an explicit tenant "
-                "through a validated tenant selection flow before creating a model."
-            )
-
-        serializer.save(tenant_id=tenant_ids[0])
+    def perform_destroy(self, instance):
+        require_tenant_role(
+            get_tenant_membership(self.request),
+            TENANT_WRITE_ROLES,
+        )
+        instance.delete()
 
 
 class ModelArtifactUploadView(APIView):
@@ -96,11 +84,13 @@ class ModelArtifactUploadView(APIView):
     parser_classes = [MultiPartParser, FormParser]
 
     def post(self, request, model_version_id):
-        authorized_versions = ModelVersion.objects.filter(
-            model__tenant__memberships__user=request.user
-        )
+        membership = get_tenant_membership(request)
+        require_tenant_role(membership, TENANT_WRITE_ROLES)
         model_version = get_object_or_404(
-            authorized_versions.select_related("model", "model__tenant"),
+            ModelVersion.objects.filter(model__tenant=membership.tenant).select_related(
+                "model",
+                "model__tenant",
+            ),
             pk=model_version_id,
         )
 
@@ -189,15 +179,12 @@ class ModelArtifactViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
-        user = self.request.user
-
-        if not user.is_authenticated:
-            return ModelArtifact.objects.none()
+        membership = get_tenant_membership(self.request)
 
         return (
             ModelArtifact.objects
             .filter(
-                model_version__model__tenant__memberships__user=user
+                model_version__model__tenant=membership.tenant
             )
             .select_related(
                 "model_version",
@@ -214,15 +201,34 @@ class ModelVersionViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
-        user = self.request.user
-
-        if not user.is_authenticated:
-            return ModelVersion.objects.none()
-
+        membership = get_tenant_membership(self.request)
         return (
             ModelVersion.objects
-            .filter(model__tenant__memberships__user=user)
+            .filter(model__tenant=membership.tenant)
             .select_related("model", "model__tenant")
             .order_by("model_id", "version")
-            .distinct()
         )
+
+    def perform_create(self, serializer):
+        membership = get_tenant_membership(self.request)
+        require_tenant_role(membership, TENANT_WRITE_ROLES)
+        if serializer.validated_data["model"].tenant_id != membership.tenant_id:
+            raise ValidationError({"model": "The model is outside the selected tenant."})
+        serializer.save()
+
+    def perform_update(self, serializer):
+        membership = get_tenant_membership(self.request)
+        require_tenant_role(membership, TENANT_WRITE_ROLES)
+        if serializer.validated_data.get(
+            "model",
+            serializer.instance.model,
+        ).tenant_id != membership.tenant_id:
+            raise ValidationError({"model": "The model is outside the selected tenant."})
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        require_tenant_role(
+            get_tenant_membership(self.request),
+            TENANT_WRITE_ROLES,
+        )
+        instance.delete()

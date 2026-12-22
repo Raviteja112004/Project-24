@@ -3,6 +3,8 @@ from pathlib import PurePath
 from django.conf import settings
 from rest_framework import serializers
 
+from tenants.permissions import get_tenant_membership
+
 from .models import Model, ModelArtifact, ModelVersion
 
 
@@ -73,11 +75,10 @@ class ModelVersionSerializer(serializers.ModelSerializer):
         read_only_fields = ["id"]
 
     def validate_model(self, model):
-        user = self.context["request"].user
-
-        if not model.tenant.memberships.filter(user=user).exists():
+        membership = get_tenant_membership(self.context["request"])
+        if model.tenant_id != membership.tenant_id:
             raise serializers.ValidationError(
-                "You do not have access to this model."
+                "The model is outside the selected tenant."
             )
 
         return model

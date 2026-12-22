@@ -14,8 +14,11 @@ class Tenant(models.Model):
 class TenantMembership(models.Model):
 
     class Role(models.TextChoices):
+        OWNER = "OWNER", "Owner"
         ADMIN = "ADMIN", "Admin"
-        MEMBER = "MEMBER", "Member"
+        DEVELOPER = "DEVELOPER", "Developer"
+        VIEWER = "VIEWER", "Viewer"
+        MEMBER = "MEMBER", "Member (legacy)"
 
     user = models.ForeignKey(
         User,
@@ -32,7 +35,7 @@ class TenantMembership(models.Model):
     role = models.CharField(
         max_length=20,
         choices=Role.choices,
-        default=Role.MEMBER
+        default=Role.DEVELOPER
     )
 
     created_at = models.DateTimeField(auto_now_add=True)
