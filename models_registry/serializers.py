@@ -60,8 +60,10 @@ class ModelArtifactUploadSerializer(serializers.Serializer):
         ):
             raise serializers.ValidationError("Unsafe or missing filename.")
 
-        if not safe_name.lower().endswith(".onnx"):
-            raise serializers.ValidationError("Only .onnx files are supported.")
+        if not safe_name.lower().endswith((".onnx", ".tar.gz")):
+            raise serializers.ValidationError(
+                "Only .onnx and .tar.gz model artifacts are supported."
+            )
 
         if value.size == 0:
             raise serializers.ValidationError("Uploaded file is empty.")

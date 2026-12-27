@@ -6,6 +6,7 @@ from django.conf import settings
 from django.core.files.storage import storages
 from django.db import DatabaseError, transaction
 from django.shortcuts import get_object_or_404
+from django.utils.text import slugify
 from rest_framework import permissions, status, viewsets
 from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.parsers import FormParser, MultiPartParser
@@ -18,6 +19,7 @@ from tenants.permissions import (
     require_tenant_role,
 )
 
+from .artifact_storage import delete_artifact_prefix, store_artifact
 from .models import Model, ModelArtifact, ModelVersion
 from .serializers import (
     ModelArtifactSerializer,
@@ -41,13 +43,39 @@ def _hash_uploaded_file(uploaded_file, max_upload_size):
     return file_size, digest.hexdigest()
 
 
-def _delete_storage_file(storage, storage_name):
-    if not storage_name:
+def _delete_storage_objects(storage, storage_names):
+    for storage_name in storage_names:
+        if not storage_name:
+            continue
+        try:
+            storage.delete(storage_name)
+        except Exception:
+            logger.exception(
+                "Failed to clean up model artifact storage object %s",
+                storage_name,
+            )
+
+
+def _delete_storage_prefix(storage, storage_uri):
+    if not storage_uri:
         return
     try:
-        storage.delete(storage_name)
+        delete_artifact_prefix(storage, storage_uri)
     except Exception:
-        logger.exception("Failed to clean up model artifact storage object %s", storage_name)
+        logger.exception("Failed to clean up model artifact prefix %s", storage_uri)
+
+
+def _artifact_storage_key(model_version):
+    model = model_version.model
+    tenant = model.tenant
+    model_name = slugify(model.name) or f"model-{model.pk}"
+    version = slugify(model_version.version) or f"version-{model_version.pk}"
+    return (
+        f"tenants/{tenant.slug}-{tenant.pk}/"
+        f"models/{model_name}-{model.pk}/"
+        f"versions/{version}-{model_version.pk}/"
+        f"artifacts/{uuid4().hex}"
+    )
 
 
 class ModelViewSet(viewsets.ModelViewSet):
@@ -102,6 +130,10 @@ class ModelArtifactUploadView(APIView):
         serializer.is_valid(raise_exception=True)
 
         uploaded_file = serializer.validated_data["file"]
+        if not settings.MINIO_ACCESS_KEY or not settings.MINIO_SECRET_KEY:
+            raise APIException(
+                "Configure MINIO_ACCESS_KEY and MINIO_SECRET_KEY before uploading."
+            )
         max_upload_size = getattr(
             settings,
             "MODEL_ARTIFACT_MAX_UPLOAD_SIZE",
@@ -109,11 +141,11 @@ class ModelArtifactUploadView(APIView):
         )
         file_size, checksum = _hash_uploaded_file(uploaded_file, max_upload_size)
         storage = storages[getattr(settings, "MODEL_ARTIFACT_STORAGE_ALIAS", "default")]
-        storage_name = (
-            f"{model_version.model.tenant_id}/{model_version.pk}/{uuid4().hex}.onnx"
-        )
-        saved_name = None
-        old_storage_name = None
+        original_filename = uploaded_file.name.replace("\\", "/").rsplit("/", 1)[-1]
+        storage_prefix = _artifact_storage_key(model_version)
+        uploaded_names = []
+        artifact_uri = None
+        old_storage_uri = None
         created = False
 
         try:
@@ -131,21 +163,25 @@ class ModelArtifactUploadView(APIView):
                         status=status.HTTP_200_OK,
                     )
 
-                saved_name = storage.save(storage_name, uploaded_file)
-                original_filename = uploaded_file.name.replace("\\", "/").rsplit("/", 1)[-1]
+                artifact_uri, uploaded_names = store_artifact(
+                    storage,
+                    uploaded_file,
+                    storage_prefix,
+                    original_filename,
+                )
 
                 if artifact is None:
                     artifact = ModelArtifact.objects.create(
                         model_version=model_version,
-                        storage_uri=saved_name,
+                        storage_uri=artifact_uri,
                         original_filename=original_filename,
                         file_size=file_size,
                         sha256=checksum,
                     )
                     created = True
                 else:
-                    old_storage_name = artifact.storage_uri
-                    artifact.storage_uri = saved_name
+                    old_storage_uri = artifact.storage_uri
+                    artifact.storage_uri = artifact_uri
                     artifact.original_filename = original_filename
                     artifact.file_size = file_size
                     artifact.sha256 = checksum
@@ -158,16 +194,18 @@ class ModelArtifactUploadView(APIView):
                         ]
                     )
         except DatabaseError as error:
-            _delete_storage_file(storage, saved_name or storage_name)
+            _delete_storage_objects(storage, uploaded_names)
             logger.exception("Database error while saving model artifact")
             raise APIException("The artifact could not be saved.") from error
+        except ValidationError:
+            raise
         except Exception as error:
-            _delete_storage_file(storage, saved_name or storage_name)
+            _delete_storage_objects(storage, uploaded_names)
             logger.exception("Storage or application error while uploading model artifact")
             raise APIException("The artifact upload failed.") from error
 
-        if old_storage_name and old_storage_name != saved_name:
-            _delete_storage_file(storage, old_storage_name)
+        if old_storage_uri and old_storage_uri != artifact_uri:
+            _delete_storage_prefix(storage, old_storage_uri)
 
         response_data = ModelArtifactSerializer(artifact).data
         response_status = status.HTTP_201_CREATED if created else status.HTTP_200_OK

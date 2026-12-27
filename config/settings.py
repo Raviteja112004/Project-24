@@ -10,10 +10,14 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
+import os
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
 
 
 # Quick-start development settings - unsuitable for production
@@ -42,6 +46,7 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'rest_framework',
     'rest_framework.authtoken',
+    'storages',
 ]
 
 REST_FRAMEWORK = {
@@ -140,7 +145,20 @@ MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
 MODEL_ARTIFACT_MAX_UPLOAD_SIZE = 50 * 1024 * 1024
+MODEL_ARTIFACT_MAX_EXTRACTED_SIZE = 2 * 1024 * 1024 * 1024
+MODEL_ARTIFACT_MAX_ARCHIVE_FILES = 10000
+MODEL_ARTIFACT_MAX_ARCHIVE_ENTRIES = 20000
 MODEL_ARTIFACT_STORAGE_ALIAS = 'model_artifacts'
+MODEL_ARTIFACT_BUCKET_NAME = os.environ.get(
+    "MINIO_BUCKET_NAME",
+    "inferhub-artifact",
+)
+MINIO_ACCESS_KEY = os.environ.get("MINIO_ACCESS_KEY")
+MINIO_SECRET_KEY = os.environ.get("MINIO_SECRET_KEY")
+MINIO_ENDPOINT_URL = os.environ.get(
+    "MINIO_ENDPOINT_URL",
+    "http://127.0.0.1:9000",
+)
 
 STORAGES = {
     'default': {
@@ -150,9 +168,17 @@ STORAGES = {
         'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage',
     },
     'model_artifacts': {
-        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+        'BACKEND': 'storages.backends.s3.S3Storage',
         'OPTIONS': {
-            'location': BASE_DIR / 'private_media' / 'model_artifacts',
+            'bucket_name': MODEL_ARTIFACT_BUCKET_NAME,
+            'endpoint_url': MINIO_ENDPOINT_URL,
+            'access_key': MINIO_ACCESS_KEY,
+            'secret_key': MINIO_SECRET_KEY,
+            'region_name': os.environ.get("MINIO_REGION_NAME", "us-east-1"),
+            'addressing_style': 'path',
+            'signature_version': 's3v4',
+            'file_overwrite': False,
+            'querystring_auth': True,
         },
     },
 }
